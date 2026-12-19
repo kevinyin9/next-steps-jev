@@ -805,3 +805,129 @@ test('with suggestRename off, no name is asked for or offered', { options: { sug
   expect(renameLabel(await labels($))).toBeUndefined()
   expect(forkPrompts[0]).not.toContain('name this whole session')
 })
+
+// `/jev-rename`: names asked for on purpose, at most so many characters.
+const nameScores = (scores: number[]) => ({
+  value: {
+    status: 200,
+    ok: true,
+    headers: {},
+    text: JSON.stringify({
+      answers: Object.fromEntries(scores.map((score, i) => [`name_${i + 1}`, { type: 'score', score }])),
+    }),
+  },
+})
+const asksNames = (e: any) => String(e.init.body).includes('session_names')
+
+async function askNames($: any, args: string, origin: object = TYPED): Promise<string> {
+  return (await $.command.run({ command: 'jev-rename', args, origin } as any))?.text ?? ''
+}
+
+async function band($: any): Promise<string[]> {
+  const ui = await $.ui.mount(BAND)
+  const buttons = await ui.findAll({ type: 'Button' })
+  await ui.unmount()
+  return buttons.map((b: any) => b.props?.label)
+}
+
+async function namesShown($: any): Promise<string[]> {
+  for (let i = 0; i < 100; i++) {
+    const shown = await band($)
+    if (shown.includes('取消') && shown.length > 1) return shown
+    await new Promise(resolve => setTimeout(resolve, 5))
+  }
+  return []
+}
+
+async function press($: any, key: string): Promise<void> {
+  const ui = await $.ui.mount(BAND)
+  await ui.press({ key })
+  await ui.unmount()
+}
+
+test('/jev-rename 8 shows names best first; one fills /rename, and the suggestions come back', async ($, on) => {
+  const calls = world(on, e => (asksNames(e) ? nameScores([2, 4, 1]) : ok([0.56, 3.34, 1.58])))
+  sessionJson = CHOSEN
+  await finish($)
+  const before = await labels($)
+  forkReply = JSON.stringify(['套利部位查詢', '「股期套利部位」', '查套利持倉'])
+  expect(await askNames($, '8')).toContain('8 個字以內')
+  expect(await namesShown($)).toEqual(['股期套利部位  100 ★ 建議', '套利部位查詢  50', '查套利持倉  25', '取消'])
+  expect(forkPrompts[1]).toContain('at most 8 characters')
+  expect(JSON.parse(calls[1].init.body).state.assistant_latest_answer).toBe(ANSWER)
+  await press($, 'name-1')
+  expect(filled).toEqual(['/rename 股期套利部位'])
+  expect(await band($)).toEqual(before)
+  await $.command.run({ command: 'rename', args: '股期套利部位' } as any)
+  expect(await renames()).toEqual([{ from: '股票回測', proposed: '股期套利部位', score: 100, chose: 'accepted' }])
+})
+
+test('a name over the length is asked for again, never cut; a Latin letter counts half', async ($, on) => {
+  world(on, e => (asksNames(e) ? nameScores([3, 2]) : ok([0.56, 3.34, 1.58])))
+  await finish($)
+  await labels($)
+  // 'ETF abcde' is 4.5, over 4; 'ETF 換股' is exactly 4.
+  forkReply = JSON.stringify(['ETF abcde', 'ETF 換股', '換股清單整理'])
+  await askNames($, '4')
+  expect(await namesShown($)).toEqual(['ETF 換股  75 ★ 建議', '取消'])
+  expect(forkPrompts.length).toBe(3)
+  expect(forkPrompts[2]).toContain('["ETF abcde","換股清單整理"]')
+})
+
+test('with no name short enough, the band says so and 0 closes it', async ($, on) => {
+  world(on, () => ok([0.56, 3.34, 1.58]))
+  await finish($)
+  const before = await labels($)
+  forkReply = JSON.stringify(['股期套利部位查詢'])
+  expect(await askNames($, '2', PHONE)).toContain('想不出 2 個字以內的名字')
+  await askNames($, '2')
+  expect(await band($)).toEqual(['取消'])
+  await press($, 'name-dismiss')
+  expect(await band($)).toEqual(before)
+})
+
+test('/jev-rename takes a direction, defaults to 10 characters, and refuses a length out of range', async ($, on) => {
+  world(on, e => (asksNames(e) ? nameScores([3]) : ok([0.56, 3.34, 1.58])))
+  await finish($)
+  await labels($)
+  forkReply = JSON.stringify(['回測'])
+  await askNames($, '強調回測', PHONE)
+  expect(forkPrompts[1]).toContain('at most 10 characters')
+  expect(forkPrompts[1]).toContain('"強調回測"')
+  await askNames($, '8 強調回測', PHONE)
+  expect(forkPrompts[2]).toContain('at most 8 characters')
+  expect(await askNames($, '99')).toContain('字數請給 2 到 20')
+  expect(forkPrompts.length).toBe(3)
+})
+
+test('from the phone, the names are printed as /rename lines, and a digit still means a suggestion', async ($, on) => {
+  world(on, e => (asksNames(e) ? nameScores([1, 3]) : ok([0.56, 3.34, 1.58])))
+  await finish($)
+  const before = await labels($)
+  forkReply = JSON.stringify(['套利部位', '股期套利'])
+  const text = await askNames($, '8', PHONE)
+  expect(text).toContain(['1. 股期套利  75 ★ 建議', '/rename 股期套利'].join('\n'))
+  expect(await band($)).toEqual(before)
+  expect(await send($, '1', PHONE)).toBe('run the tests')
+})
+
+test('when Jev fails, the names still show, in the order given', async ($, on) => {
+  world(on, e => (asksNames(e) ? { value: { status: 500, ok: false, headers: {}, text: '' } } : ok([0.56, 3.34, 1.58])))
+  await finish($)
+  await labels($)
+  forkReply = JSON.stringify(['套利部位', '股期套利'])
+  await askNames($, '8')
+  expect(await namesShown($)).toEqual(['套利部位', '股期套利', '取消'])
+})
+
+test('a new prompt closes the names', async ($, on) => {
+  world(on, e => (asksNames(e) ? nameScores([3]) : ok([0.56, 3.34, 1.58])))
+  await finish($)
+  await labels($)
+  forkReply = JSON.stringify(['套利部位'])
+  await askNames($, '8')
+  await namesShown($)
+  await send($, 'something else', TYPED)
+  await $.turn.start({ text: 'something else', turnId: 't2' })
+  expect(await band($)).toEqual([])
+})

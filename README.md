@@ -32,10 +32,11 @@ Pressed a key by mistake? Clear the prompt box and type `/jev-next`: the suggest
 - your latest message (up to 2,000 characters)
 - the model's latest answer (up to 6,000 characters)
 - the suggested prompts
+- session names: the current and proposed ones, when Jev is asked about a rename
 
 Long text is cut to its start and end. Anything in that text goes along with it, including code, data or secrets you pasted. Do not install this plugin if that is not acceptable for your work.
 
-Nothing is sent from `claude -p` runs, the desktop app, VS Code, or for subagent reports. There is no switch to turn sending off for a single session.
+Nothing is sent from `claude -p` runs, the desktop app, VS Code, or for subagent reports, unless you run `/jev-rename` there yourself. There is no switch to turn sending off for a single session.
 
 ## Setup
 
@@ -77,6 +78,8 @@ Each answer can add two charges:
 - **One extra request to your session's model**, which writes the suggestions. It reuses the prompt cache when it can. If the cache has expired or you just changed model, the whole conversation is billed again.
 - **One Jev request**, billed by TypeSafe on input tokens. It asks up to seven questions: one per suggestion and one per combination on `4` to `7`. Check TypeSafe for current prices.
 
+`/jev-rename` adds one model request and one Jev request each time you run it, plus a second model request when a name comes back too long.
+
 ## How scoring works
 
 Each suggestion gets a separate score from 0 to 100, based on five levels from "wastes effort or does harm" to "the goal cannot move forward without this". Scores are compared in code, so the plugin can tell you when no suggestion is worth doing now: below 50, nothing is marked as recommended. That threshold is a starting value, so adjust `RECOMMEND_FROM` in `hooks/register.tsx` if it does not suit you.
@@ -88,6 +91,15 @@ Jev gives numbers without reasons, and it sees only the text listed above, so it
 When a session has no real name yet, or Jev judges that its current name no longer fits, the band adds a line such as `8: 改名成「next-steps 改名」  75`. Pressing `8` puts `/rename <name>` in the prompt box. Edit it if you like and press Enter: sent by you, `/rename` also retitles the terminal tab, which a plugin cannot do by itself. Nothing is renamed until you send it.
 
 The name comes from the same request that writes the suggestions, so it costs no extra model call. Jev answers one more question when the session already has a name. After a name is used or passed over, none is offered for the next five answers. The plugin reads the session's current name from Claude Code's session file on this computer. Turn the feature off with the `suggestRename` option.
+
+To rename on purpose, run `/jev-rename`, with the longest name you want and, if you like, a direction:
+
+```
+/jev-rename 8
+/jev-rename 8 強調回測
+```
+
+Up to three names appear in place of the suggestions, scored by Jev and best first. Press `1` to `3` to put `/rename <name>` in the prompt box, or `0` to cancel; the suggestions then come back. The length is 2 to 20, 10 if left out. A Chinese character counts 1 and a Latin letter, digit or space counts half, as a tab title shows them. A name over the length is asked for again, never cut. From the phone, the names are printed as `/rename` lines to copy. The command works with `suggestRename` off too.
 
 `/jev-stats` also lists how often you took the name as offered, rewrote it, or ignored it, and the names you wrote yourself. Over time that list shows the kind of name you want.
 
@@ -118,6 +130,7 @@ Messages appear above the suggestions, in Traditional Chinese. If Jev cannot sco
 | `typesafeApiKey` | unset | Your TypeSafe key, kept in secure storage. If unset, `TYPESAFE_API_KEY` is used |
 | `minAnswerChars` | `80` | Skip suggestions after answers shorter than this |
 | `suggestSkills` | `true` | Tell the suggester which skills and slash commands the session has |
+| `suggestRename` | `true` | Offer a session name on `8` after an answer |
 
 ## Update or remove
 
@@ -140,9 +153,11 @@ claude plugin test .
 
 session 還沒有名字，或 Jev 覺得現在的名字已經不符合對話內容時，選項下面會多一行「8: 改名成「…」」。按 8 會把 `/rename 名字` 放進輸入框，可以先改字再按 Enter，這樣 session 名字和終端機分頁標題會一起改。`/jev-stats` 會統計你照用、改字或沒理會的次數，和你自己取的名字。
 
+想主動改名時，輸入 `/jev-rename 8`，會出現最多 3 個 8 個字以內的名字，由 Jev 評分排序；按 1 到 3 放進輸入框，按 0 取消，原本的建議會再出現。字數可以是 2 到 20，不寫就是 10；中文算 1 個字，英文字母、數字和空格算半個字。後面可以加方向，例如 `/jev-rename 8 強調回測`。在手機上會直接印出可以複製的 `/rename 名字`。
+
 用 Claude 手機 app 遙控終端機（Remote Control）時，手機看不到輸入框上方的選項。這時在手機輸入 `/jev-next`，會印出目前的建議和分數；接著只打一個數字送出，例如 `2`，就會送出第 2 個建議，`4` 到 `7` 是組合。有建議時，手機上單獨送出的數字一律當成選建議，所以要回答 Claude 的編號問題時，請多打個字，例如「選 2」。不小心送出數字的話，先停下 Claude（如果它已經開始做），再打 `/jev-next` 叫回選項。
 
-**注意：** 你的最後一句話、模型的最後回答和建議選項都會送到 TypeSafe，也會多出模型和 Jev 的費用。輸入 `/jev-stats` 可以看你有多常選 Jev 的第一名，這份紀錄只有分數和位置、只存在你的電腦。安裝前請先看上面的 [What leaves your computer](#what-leaves-your-computer) 和 [Costs](#costs)。
+**注意：** 你的最後一句話、模型的最後回答、建議選項和建議的 session 名字都會送到 TypeSafe，也會多出模型和 Jev 的費用。輸入 `/jev-stats` 可以看你有多常選 Jev 的第一名，這份紀錄只有分數和位置、只存在你的電腦。安裝前請先看上面的 [What leaves your computer](#what-leaves-your-computer) 和 [Costs](#costs)。
 
 ## Credits
 
