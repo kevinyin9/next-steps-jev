@@ -825,10 +825,31 @@ function show($: EngineInterface, nextView: View): void {
 }
 
 // The latest offer also goes to the store, so `/reload-plugins` (which starts this
-// module afresh) does not lose it: the session it belongs to, whether it was on
-// screen, and the outcome written for it, to take back if it is brought back.
-const LAST_KEY = 'last-offer-v1'
-type SavedLast = { sessionId: string; offer: Offer; open: Open | null; isShown: boolean; pick?: Pick }
+// module afresh) does not lose it: when it was saved, whether it was on screen, and the outcome written for it, to take back if it is brought back.
+// Every open session shares the store, so each keeps its own entry: one key for
+// all would let another window's answer overwrite or delete this one's offer.
+const LAST_PREFIX = 'last-offer-v2:'
+const LAST_KEPT_MS = 7 * 24 * 60 * 60 * 1000
+// What 0.5.2 to 0.6.0 wrote, one key for every session; only ever deleted now.
+const LAST_KEY_SHARED = 'last-offer-v1'
+type SavedLast = { savedAt: number; offer: Offer; open: Open | null; isShown: boolean; pick?: Pick }
+const lastKey = async ($: EngineInterface): Promise<string> => `${LAST_PREFIX}${await $.session.id()}`
+let hasPruned = false
+
+// Entries of sessions that saved nothing for a week go, once per load of the
+// plugin; a session's own is left alone, it has just been written.
+async function pruneLast($: EngineInterface, ownKey: string): Promise<void> {
+  if (hasPruned) return
+  hasPruned = true
+  const oldest = (await $.clock.now()) - LAST_KEPT_MS
+  for (const key of await $.store.keys()) {
+    if (key === LAST_KEY_SHARED) await $.store.delete(key)
+    if (!key.startsWith(LAST_PREFIX) || key === ownKey) continue
+    const held = (await $.store.get(key)) as Partial<SavedLast> | null | undefined
+    if (!(typeof held?.savedAt === 'number' && held.savedAt >= oldest)) await $.store.delete(key)
+  }
+}
+
 let saving: Promise<void> = Promise.resolve()
 
 // Queued, and read when its turn comes: the latest write holds the state as it
@@ -836,17 +857,19 @@ let saving: Promise<void> = Promise.resolve()
 function saveLast($: EngineInterface): void {
   saving = saving.then(async () => {
     try {
-      if (last === null) return void (await $.store.delete(LAST_KEY))
+      const key = await lastKey($)
+      await pruneLast($, key)
+      if (last === null) return void (await $.store.delete(key))
       const pick = await last.pick?.written
       const saved: SavedLast = {
-        sessionId: await $.session.id(),
+        savedAt: await $.clock.now(),
         // A name offered is not brought back: its outcome would have nowhere to go.
         offer: { ...last.offer, rename: undefined },
         open: last.open,
         isShown: view.kind === 'offer',
         ...(pick === undefined ? {} : { pick }),
       }
-      await $.store.set(LAST_KEY, saved)
+      await $.store.set(key, saved)
     } catch (error) {
       $.ui.log(`offer not saved: ${error instanceof Error ? error.name : 'error'}`, { to: 'debug' })
     }
@@ -860,9 +883,8 @@ let restoring: Promise<void> | null = null
 function restoreLast($: EngineInterface): Promise<void> {
   restoring ??= (async () => {
     try {
-      const held = (await $.store.get(LAST_KEY)) as SavedLast | undefined
+      const held = (await $.store.get(await lastKey($))) as SavedLast | undefined
       if (held?.offer?.kind !== 'offer' || !Array.isArray(held.offer.items)) return
-      if (held.sessionId !== (await $.session.id())) return
       if (last !== null || view.kind !== 'hidden') return
       last = {
         offer: held.offer,

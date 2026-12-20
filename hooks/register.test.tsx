@@ -447,15 +447,15 @@ test('the latest offer is saved for a reload', async ($, on) => {
   await finish($)
   await labels($)
   await new Promise(resolve => setTimeout(resolve, 30))
-  const saved: any = stored.get('last-offer-v1')
-  expect([saved.sessionId, saved.isShown, saved.offer.items.map((item: any) => item.label)]).toEqual([
-    's1', true, ['tests', 'commit', 'indent'],
+  const saved: any = stored.get('last-offer-v2:s1')
+  expect([typeof saved.savedAt, saved.isShown, saved.offer.items.map((item: any) => item.label)]).toEqual([
+    'number', true, ['tests', 'commit', 'indent'],
   ])
 })
 
 test('after a reload, the offer on screen comes back by itself', async ($, on) => {
   world(on, () => ok([0.56, 3.34, 1.58]))
-  stored.set('last-offer-v1', { sessionId: 's1', offer: SAVED_OFFER, open: SAVED_OPEN, isShown: true })
+  stored.set('last-offer-v2:s1', { savedAt: 0, offer: SAVED_OFFER, open: SAVED_OPEN, isShown: true })
   await $.session.start(TERMINAL)
   expect((await labels($))[0]).toBe('tests  84 ★ 建議')
   expect(await next($)).toContain('1. tests  84 ★ 建議')
@@ -465,7 +465,7 @@ test('after a reload, /jev-next brings back an offer pressed before it, the pick
   world(on, () => ok([0.56, 3.34, 1.58]))
   const pick = { scores: [84, 40, 14], chose: 'picked', places: [0] }
   stored.set('picks-v1', [pick])
-  stored.set('last-offer-v1', { sessionId: 's1', offer: SAVED_OFFER, open: SAVED_OPEN, isShown: false, pick })
+  stored.set('last-offer-v2:s1', { savedAt: 0, offer: SAVED_OFFER, open: SAVED_OPEN, isShown: false, pick })
   await $.session.start(TERMINAL)
   expect(await next($)).toContain('已叫回剛才的建議')
   expect(stored.get('picks-v1')).toEqual([])
@@ -473,20 +473,47 @@ test('after a reload, /jev-next brings back an offer pressed before it, the pick
 
 test("after a reload, another session's offer is not brought back", async ($, on) => {
   world(on, () => ok([0.56, 3.34, 1.58]))
-  stored.set('last-offer-v1', { sessionId: 'other', offer: SAVED_OFFER, open: SAVED_OPEN, isShown: true })
+  stored.set('last-offer-v2:other', { savedAt: 0, offer: SAVED_OFFER, open: SAVED_OPEN, isShown: true })
   await $.session.start(TERMINAL)
   expect(await next($)).toContain('目前沒有建議')
 })
 
 test('after a reload, a new answer ends what was saved', async ($, on) => {
   world(on, () => ok([0.56, 3.34, 1.58]))
-  stored.set('last-offer-v1', { sessionId: 's1', offer: SAVED_OFFER, open: SAVED_OPEN, isShown: false })
+  stored.set('last-offer-v2:s1', { savedAt: 0, offer: SAVED_OFFER, open: SAVED_OPEN, isShown: false })
   await $.session.start(TERMINAL)
   await $.turn.start({ text: 'hi', turnId: 't2' })
   await $.turn.complete({ reason: 'answer', answer: 'ok', durationMs: 1, isAborted: false, turnId: 't2' })
   expect(await next($)).toContain('目前沒有建議')
   await new Promise(resolve => setTimeout(resolve, 30))
-  expect(stored.get('last-offer-v1')).toBeUndefined()
+  expect(stored.get('last-offer-v2:s1')).toBeUndefined()
+})
+
+test("a new answer here leaves another session's saved offer alone", async ($, on) => {
+  world(on, () => ok([0.56, 3.34, 1.58]))
+  const others = { savedAt: 0, offer: SAVED_OFFER, open: SAVED_OPEN, isShown: true }
+  stored.set('last-offer-v2:other', others)
+  await finish($)
+  await labels($)
+  await new Promise(resolve => setTimeout(resolve, 30))
+  expect(stored.get('last-offer-v2:other')).toEqual(others)
+  expect(stored.has('last-offer-v2:s1')).toBe(true)
+})
+
+test('saved offers older than a week, and the old shared one, are cleared', async ($, on) => {
+  world(on, () => ok([0.56, 3.34, 1.58]))
+  const week = 7 * 24 * 60 * 60 * 1000
+  const now = clock.now()
+  const entry = (savedAt: number) => ({ savedAt, offer: SAVED_OFFER, open: SAVED_OPEN, isShown: true })
+  stored.set('last-offer-v1', { sessionId: 'other' })
+  stored.set('last-offer-v2:old', entry(now - week - 1))
+  stored.set('last-offer-v2:broken', null)
+  stored.set('last-offer-v2:recent', entry(now - week + 60_000))
+  stored.set('picks-v1', [])
+  await finish($)
+  await labels($)
+  await new Promise(resolve => setTimeout(resolve, 30))
+  expect([...stored.keys()].sort()).toEqual(['last-offer-v2:recent', 'last-offer-v2:s1', 'picks-v1'])
 })
 
 test('/jev-next brings back nothing once a new answer has ended', async ($, on) => {
